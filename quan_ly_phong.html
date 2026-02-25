@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="QL Phòng" />
+  <link id="pwa-manifest" rel="manifest" />
+  <title>Quản lý lịch đặt phòng</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; background: #f1f5f9; }
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    button { font-family: inherit; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+    input[type=time]::-webkit-calendar-picker-indicator { opacity: .35; cursor: pointer; }
+    input[type=date]::-webkit-calendar-picker-indicator { opacity: .35; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback } = React;
+
+    // ─── Hằng số ────────────────────────────────────────────────────────────────
+    const NGAY_TUAN     = ["CN","T2","T3","T4","T5","T6","T7"];
+    const NGAY_TUAN_DAY = ["Chủ nhật","Thứ hai","Thứ ba","Thứ tư","Thứ năm","Thứ sáu","Thứ bảy"];
+    const HOUR_HEIGHT   = 64;
+    const TOTAL_HEIGHT  = HOUR_HEIGHT * 24;
+    const HOURS         = Array.from({ length: 25 }, (_, i) => i);
+
+    // ─── Tiện ích ───────────────────────────────────────────────────────────────
+    const fmt2        = n  => String(n).padStart(2, "0");
+    const toDateStr   = d  => `${d.getFullYear()}-${fmt2(d.getMonth()+1)}-${fmt2(d.getDate())}`;
+    const addDays     = (ds,n) => { const d = new Date(ds+"T00:00:00"); d.setDate(d.getDate()+n); return toDateStr(d); };
+    const toDisplay   = ds => { const [y,m,d] = ds.split("-"); return `${d}/${m}/${y}`; };
+    const thuTrong    = ds => NGAY_TUAN[new Date(ds+"T00:00:00").getDay()];
+    const thuTrongDay = ds => NGAY_TUAN_DAY[new Date(ds+"T00:00:00").getDay()];
+    const getTuanDates = base => {
+      const d = new Date(base+"T00:00:00"), day = d.getDay();
+      const cn = new Date(d); cn.setDate(d.getDate() - day);
+      return Array.from({length:7}, (_,i) => { const dd = new Date(cn); dd.setDate(cn.getDate()+i); return toDateStr(dd); });
+    };
+    const genId            = ()  => Math.random().toString(36).slice(2,9);
+    const thoiGianToPhut   = t   => { const [h,m] = t.split(":").map(Number); return h*60+m; };
+    const phutToThoiGian   = m   => `${fmt2(Math.floor(m/60))}:${fmt2(m%60)}`;
+    const hienThiGio       = t   => { const [h,m] = t.split(":"); return `${h}:${m}`; };
+
+    // ─── Segment booking nhiều ngày ─────────────────────────────────────────────
+    const getSegment = (ld, d) => {
+      const ngayRa  = ld.ngayRa || ld.ngay;
+      const isFirst = d === ld.ngay;
+      const isLast  = d === ngayRa;
+      const isOnly  = isFirst && isLast;
+      return {
+        gioVao: isFirst ? ld.gioVao : "00:00",
+        gioRa:  isLast  ? ld.gioRa  : "24:00",
+        isFirst, isLast, isOnly,
+        continuesUp:   !isFirst,
+        continuesDown: !isLast,
+      };
+    };
+
+    // ─── Màu theo mức độ khẩn cấp ───────────────────────────────────────────────
+    const mauKhanCap = (checkinDateStr, startTime, checkoutDateStr, endTime) => {
+      const now          = new Date();
+      const checkinDate  = new Date(checkinDateStr  + "T" + startTime + ":00");
+      const checkoutDate = new Date(checkoutDateStr + "T" + endTime   + ":00");
+      const diffMs   = checkoutDate - now;
+      const diffPhut = diffMs / 60000;
+      if (diffMs   < 0)    return { bg:"#fff1f1", border:"#fca5a5", bar:"#ef4444", text:"#991b1b", label:"#dc2626" };
+      if (now < checkinDate) return { bg:"#eff6ff", border:"#93c5fd", bar:"#3b82f6", text:"#1e3a5f", label:"#2563eb" };
+      if (diffPhut <= 60)  return { bg:"#fff5f5", border:"#fca5a5", bar:"#ef4444", text:"#7f1d1d", label:"#dc2626" };
+      if (diffPhut <= 120) return { bg:"#fff7ed", border:"#fdba74", bar:"#f97316", text:"#7c2d12", label:"#ea580c" };
+      if (diffPhut <= 240) return { bg:"#fefce8", border:"#fde047", bar:"#eab308", text:"#713f12", label:"#ca8a04" };
+      return { bg:"#eff6ff", border:"#93c5fd", bar:"#3b82f6", text:"#1e3a5f", label:"#2563eb" };
+    };
+
+    // ─── localStorage persistence ───────────────────────────────────────────────
+    const useStorage = (key, init) => {
+      const [val, setVal] = useState(() => {
+        try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : init; }
+        catch { return init; }
+      });
+      const save = useCallback(v => {
+        setVal(v);
+        try { localStorage.setItem(key, JSON.stringify(v)); } catch {}
+      }, [key]);
+      return [val, save];
+    };
+
+    const PHONG_MAC_DINH = [
+      { id:"a1", name:"Phòng 101" },
+      { id:"a2", name:"Phòng 102" },
+      { id:"a3", name:"Phòng 201" },
+    ];
+
+    // ─── Mobile detection ────────────────────────────────────────────────────────
+    const useMobile = () => {
+      const [mobile, setMobile] = useState(window.innerWidth < 640);
+      useEffect(() => {
+        const fn = () => setMobile(window.innerWidth < 640);
+        window.addEventListener("resize", fn);
+        return () => window.removeEventListener("resize", fn);
+      }, []);
+      return mobile;
+    };
+
+    // ─── Components ─────────────────────────────────────────────────────────────
+    function NhanInput({ label, children, nua }) {
+      return (
+        <div style={{ marginBottom:16, flex: nua ? 1 : undefined }}>
+          <label style={{ fontSize:11, fontWeight:600, letterSpacing:.8, textTransform:"uppercase",
+            color:"#94a3b8", display:"block", marginBottom:6 }}>{label}</label>
+          {children}
+        </div>
+      );
+    }
+
+    function OInput({ loai="text", giaTri, onChange, placeholder, min, max }) {
+      const [focus, setFocus] = useState(false);
+      return (
+        <input type={loai} value={giaTri} placeholder={placeholder} min={min} max={max}
+          onChange={e => onChange(e.target.value)}
+          onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+          style={{ width:"100%", padding:"10px 14px",
+            border:`1.5px solid ${focus ? "#3b82f6" : "#e2e8f0"}`,
+            borderRadius:8, fontSize:14, fontFamily:"inherit", background:"#f8fafc",
+            outline:"none", color:"#1e293b", boxSizing:"border-box",
+            transition:"border-color .15s", boxShadow: focus ? "0 0 0 3px rgba(59,130,246,.1)" : "none" }} />
+      );
+    }
+
+    function OChon({ giaTri, onChange, children }) {
+      return (
+        <select value={giaTri} onChange={e => onChange(e.target.value)}
+          style={{ width:"100%", padding:"10px 14px", border:"1.5px solid #e2e8f0", borderRadius:8,
+            fontSize:14, fontFamily:"inherit", background:"#f8fafc", outline:"none",
+            color:"#1e293b", boxSizing:"border-box", cursor:"pointer" }}>
+          {children}
+        </select>
+      );
+    }
+
+    function Nut({ children, onClick, loai="mac-dinh", day }) {
+      const styles = {
+        "mac-dinh":   { bg:"#fff",     color:"#64748b", border:"1.5px solid #e2e8f0" },
+        "chinh":      { bg:"#1e293b",  color:"#fff",    border:"none" },
+        "nguy-hiem":  { bg:"#ef4444",  color:"#fff",    border:"none" },
+        "phu":        { bg:"#f1f5f9",  color:"#475569", border:"none" },
+      };
+      const s = styles[loai] || styles["mac-dinh"];
+      return (
+        <button onClick={onClick}
+          style={{ padding:"10px 20px", borderRadius:8, width: day ? "100%" : undefined,
+            border:s.border, background:s.bg, color:s.color,
+            fontSize:14, fontWeight:600, cursor:"pointer", fontFamily:"inherit" }}>
+          {children}
+        </button>
+      );
+    }
+
+    // ─── App chính ───────────────────────────────────────────────────────────────
+    function App() {
+      const laMobile = useMobile();
+      const [phongs,      setPhongs]     = useStorage("phongs_v3",   PHONG_MAC_DINH);
+      const [lichDats,    setLichDats]   = useStorage("lichdats_v3", []);
+      const [cheDoXem,    setCheDoXem]   = useState("ngay");
+      const [ngay,        setNgay]       = useState(toDateStr(new Date()));
+      const [modal,       setModal]      = useState(null);
+      const [duLieuSua,   setDuLieuSua]  = useState(null);
+      const [modalPhong,  setModalPhong] = useState(false);
+      const [tenPhongMoi, setTenPhongMoi]= useState("");
+      const [xacNhan,     setXacNhan]    = useState(null);
+      const [thoiGianHH,  setThoiGianHH] = useState(new Date());
+
+      useEffect(() => {
+        const t = setInterval(() => setThoiGianHH(new Date()), 60000);
+        return () => clearInterval(t);
+      }, []);
+
+      const tuanDates      = getTuanDates(ngay);
+      const homNay         = toDateStr(new Date());
+      const thoiGianHienTai = thoiGianHH.getHours() * 60 + thoiGianHH.getMinutes();
+
+      // ── CRUD ──────────────────────────────────────────────────────────────────
+      const moMoi = (phongId, phutClick, ds) => {
+        const snapped = Math.round((phutClick ?? 480) / 15) * 15;
+        setDuLieuSua({
+          id:null, phongId: phongId || phongs[0]?.id,
+          ngay: ds || ngay, ngayRa: ds || ngay,
+          gioVao: phutToThoiGian(Math.min(snapped, 23*60)),
+          gioRa:  phutToThoiGian(Math.min(snapped + 60, 24*60)),
+          tenKhach:"", soDienThoai:"", ghiChu:"",
+        });
+        setModal("lichdat");
+      };
+
+      const moSua = ld => { setDuLieuSua({...ld}); setModal("lichdat"); };
+
+      const luuLich = () => {
+        if (!duLieuSua.tenKhach.trim()) return alert("Vui lòng nhập tên khách");
+        const ngayRa = duLieuSua.ngayRa || duLieuSua.ngay;
+        if (ngayRa < duLieuSua.ngay) return alert("Ngày trả phòng phải từ ngày nhận phòng trở đi");
+        if (ngayRa === duLieuSua.ngay && thoiGianToPhut(duLieuSua.gioRa) <= thoiGianToPhut(duLieuSua.gioVao))
+          return alert("Giờ trả phòng phải sau giờ nhận phòng");
+        setLichDats(duLieuSua.id
+          ? lichDats.map(ld => ld.id === duLieuSua.id ? duLieuSua : ld)
+          : [...lichDats, {...duLieuSua, ngayRa, id: genId()}]
+        );
+        setModal(null);
+      };
+
+      const xoaLich = id => setXacNhan({
+        tieuDe: "Xác nhận xóa lịch",
+        noiDung: "Bạn có chắc chắn muốn xóa lịch đặt phòng này không?",
+        onXacNhan: () => { setLichDats(lichDats.filter(ld => ld.id !== id)); setModal(null); setXacNhan(null); }
+      });
+
+      const themPhong = () => {
+        if (!tenPhongMoi.trim()) return;
+        setPhongs([...phongs, { id: genId(), name: tenPhongMoi.trim() }]);
+        setTenPhongMoi("");
+      };
+
+      const xoaPhong = id => {
+        const phong  = phongs.find(p => p.id === id);
+        const soLich = lichDats.filter(ld => ld.phongId === id).length;
+        setXacNhan({
+          tieuDe: "Xác nhận xóa phòng",
+          noiDung: `Xóa "${phong?.name}"?${soLich > 0 ? ` Sẽ xóa ${soLich} lịch liên quan.` : ""}`,
+          onXacNhan: () => { setPhongs(phongs.filter(p => p.id !== id)); setLichDats(lichDats.filter(ld => ld.phongId !== id)); setXacNhan(null); }
+        });
+      };
+
+      const diChuyen = h => setNgay(addDays(ngay, h * (cheDoXem === "ngay" ? 1 : 7)));
+      const bamOLuoi = (e, phongId) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        moMoi(phongId, ((e.clientY - rect.top) / HOUR_HEIGHT) * 60, ngay);
+      };
+
+      // ── Chế độ xem ngày ───────────────────────────────────────────────────────
+      const renderXemNgay = () => (
+        <div style={{ flex:1, overflowX:"auto", overflowY:"auto", background:"#f1f5f9", WebkitOverflowScrolling:"touch" }}>
+          <div style={{ display:"flex", minWidth: (laMobile?52:72) + phongs.length*(laMobile?140:200) }}>
+
+            {/* Cột giờ */}
+            <div style={{ width:laMobile?52:72, minWidth:laMobile?52:72, flexShrink:0,
+              position:"sticky", left:0, zIndex:3, background:"#f1f5f9", borderRight:"1px solid #e2e8f0" }}>
+              <div style={{ height:52, borderBottom:"1px solid #e2e8f0", background:"#f1f5f9" }} />
+              <div style={{ position:"relative", height:TOTAL_HEIGHT }}>
+                {HOURS.map(h => (
+                  <div key={h} style={{ position:"absolute", top:h*HOUR_HEIGHT-9, right:8,
+                    fontSize:10, color:"#94a3b8", fontFamily:"'DM Mono',monospace", userSelect:"none", letterSpacing:.3 }}>
+                    {h < 24 ? `${fmt2(h)}:00` : ""}
+                  </div>
+                ))}
+                {ngay === homNay && (
+                  <div style={{ position:"absolute", left:0, right:0,
+                    top:(thoiGianHienTai/60)*HOUR_HEIGHT, height:2, background:"#ef4444", zIndex:4, pointerEvents:"none" }}>
+                    <div style={{ position:"absolute", left:-5, top:-4, width:10, height:10, borderRadius:"50%", background:"#ef4444" }} />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Cột từng phòng */}
+            {phongs.map((phong, idx) => {
+              const lichHom = lichDats.filter(ld => {
+                const ngayRa = ld.ngayRa || ld.ngay;
+                return ld.phongId === phong.id && ld.ngay <= ngay && ngayRa >= ngay;
+              });
+              return (
+                <div key={phong.id} style={{ flex:1, minWidth:laMobile?140:200,
+                  borderRight:"1px solid #e2e8f0", background:idx%2===0?"#fff":"#fafbfc" }}>
+                  <div style={{ height:52, display:"flex", flexDirection:"column", alignItems:"center",
+                    justifyContent:"center", borderBottom:"2px solid #e2e8f0",
+                    background:"#fff", position:"sticky", top:0, zIndex:2, boxShadow:"0 1px 3px rgba(0,0,0,.04)" }}>
+                    <div style={{ fontSize:laMobile?12:13, fontWeight:700, color:"#1e293b" }}>{phong.name}</div>
+                    <div style={{ fontSize:10, color:"#94a3b8", marginTop:2, fontWeight:500 }}>{lichHom.length} lịch hôm nay</div>
+                  </div>
+
+                  <div style={{ position:"relative", height:TOTAL_HEIGHT, cursor:"crosshair", background:"inherit" }}
+                    onClick={e => { if (e.currentTarget===e.target||e.target.dataset.luoi) bamOLuoi(e, phong.id); }}>
+                    {HOURS.map(h => (
+                      <div key={h} style={{ position:"absolute", top:h*HOUR_HEIGHT, left:0, right:0,
+                        borderTop:h===0?"none":h%6===0?"1px solid #cbd5e1":"1px solid #f1f5f9", pointerEvents:"none" }} />
+                    ))}
+                    {Array.from({length:24},(_,h) => (
+                      <div key={`n${h}`} style={{ position:"absolute", top:h*HOUR_HEIGHT+HOUR_HEIGHT/2,
+                        left:8, right:8, borderTop:"1px dashed #e2e8f0", pointerEvents:"none" }} />
+                    ))}
+                    {ngay === homNay && (
+                      <div style={{ position:"absolute", left:0, right:0,
+                        top:(thoiGianHienTai/60)*HOUR_HEIGHT, height:2, background:"#ef444430", zIndex:3, pointerEvents:"none" }} />
+                    )}
+                    <div data-luoi="1" style={{ position:"absolute", inset:0 }} />
+
+                    {lichHom.map(ld => {
+                      const seg = getSegment(ld, ngay);
+                      const mau = mauKhanCap(ld.ngay, ld.gioVao, ld.ngayRa||ld.ngay, ld.gioRa);
+                      const batDauPhut  = thoiGianToPhut(seg.gioVao);
+                      const ketThucPhut = seg.gioRa === "24:00" ? 1440 : thoiGianToPhut(seg.gioRa);
+                      const top    = (batDauPhut/60)*HOUR_HEIGHT;
+                      const height = Math.max(((ketThucPhut-batDauPhut)/60)*HOUR_HEIGHT - (seg.isOnly?3:0), 24);
+                      const nho    = height < 40;
+                      const radiusTop    = seg.continuesUp   ? 0 : 8;
+                      const radiusBottom = seg.continuesDown ? 0 : 8;
+                      const phanTramConLai = Math.max(0, Math.min(1,
+                        (new Date((ld.ngayRa||ld.ngay)+"T"+ld.gioRa) - new Date()) /
+                        (new Date((ld.ngayRa||ld.ngay)+"T"+ld.gioRa) - new Date(ld.ngay+"T"+ld.gioVao))
+                      ));
+
+                      return (
+                        <div key={ld.id}
+                          onClick={e => { e.stopPropagation(); moSua(ld); }}
+                          style={{
+                            position:"absolute", left:6, right:6,
+                            top: seg.continuesUp ? top : top+2,
+                            height: seg.continuesDown ? height+3 : height,
+                            borderRadius:`${radiusTop}px ${radiusTop}px ${radiusBottom}px ${radiusBottom}px`,
+                            background:mau.bg, border:`1px solid ${mau.border}`,
+                            borderTop:    seg.continuesUp   ? "none" : `1px solid ${mau.border}`,
+                            borderBottom: seg.continuesDown ? "none" : `1px solid ${mau.border}`,
+                            boxShadow:`inset 3px 0 0 ${mau.bar}, 0 1px 4px rgba(0,0,0,.06)`,
+                            padding:nho?"3px 8px":"6px 10px 6px 13px",
+                            cursor:"pointer", overflow:"hidden", zIndex:2,
+                            display:"flex", flexDirection:"column", justifyContent:"space-between",
+                            transition:"box-shadow .15s, transform .1s"
+                          }}
+                          onMouseEnter={e => {
+                            e.currentTarget.style.transform="translateY(-1px)";
+                            e.currentTarget.style.boxShadow=`inset 3px 0 0 ${mau.bar}, 0 4px 12px rgba(0,0,0,.1)`;
+                          }}
+                          onMouseLeave={e => {
+                            e.currentTarget.style.transform="none";
+                            e.currentTarget.style.boxShadow=`inset 3px 0 0 ${mau.bar}, 0 1px 4px rgba(0,0,0,.06)`;
+                          }}>
+                          {seg.continuesUp && !nho && (
+                            <div style={{ fontSize:9, color:mau.label, opacity:.75,
+                              display:"flex", alignItems:"center", gap:3, paddingTop:4, flexShrink:0 }}>
+                              <span>▲</span><span>Tiếp từ {toDisplay(ld.ngay)} {hienThiGio(ld.gioVao)}</span>
+                            </div>
+                          )}
+                          <div style={{ flex:1, display:"flex", flexDirection:"column", justifyContent:"center", minHeight:0, overflow:"hidden" }}>
+                            <div style={{ fontSize:nho?10:12, fontWeight:700, color:mau.text,
+                              whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis", lineHeight:1.3 }}>
+                              {ld.tenKhach}
+                            </div>
+                            {!nho && (
+                              <>
+                                <div style={{ fontSize:10, color:mau.label, marginTop:2, lineHeight:1.4, opacity:.85,
+                                  whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>
+                                  {seg.isOnly ? (
+                                    <>{hienThiGio(ld.gioVao)} – {hienThiGio(ld.gioRa)}</>
+                                  ) : seg.isFirst ? (
+                                    <>Nhận: {hienThiGio(ld.gioVao)} · Trả: {toDisplay(ld.ngayRa||ld.ngay)} {hienThiGio(ld.gioRa)}</>
+                                  ) : seg.isLast ? (
+                                    <>Trả: {hienThiGio(ld.gioRa)}</>
+                                  ) : (
+                                    <>Từ {toDisplay(ld.ngay)} – {toDisplay(ld.ngayRa||ld.ngay)}</>
+                                  )}
+                                  {ld.soDienThoai && <span style={{ opacity:.7 }}> · {ld.soDienThoai}</span>}
+                                </div>
+                                {height > 56 && ld.ngay<=homNay && (ld.ngayRa||ld.ngay)>=homNay && (
+                                  <div style={{ marginTop:5, height:3, borderRadius:99, background:`${mau.bar}30` }}>
+                                    <div style={{ height:"100%", borderRadius:99,
+                                      background:mau.bar, width:`${(1-phanTramConLai)*100}%`, transition:"width .5s" }} />
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          {seg.continuesDown && !nho && (
+                            <div style={{ fontSize:9, color:mau.label, opacity:.75,
+                              display:"flex", alignItems:"center", gap:3, paddingBottom:4, flexShrink:0 }}>
+                              <span>▼</span><span>Tiếp đến {toDisplay(ld.ngayRa||ld.ngay)} {hienThiGio(ld.gioRa)}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+
+      // ── Chế độ xem tuần ───────────────────────────────────────────────────────
+      const renderXemTuan = () => (
+        <div style={{ flex:1, overflowX:"auto", overflowY:"auto", background:"#f1f5f9", WebkitOverflowScrolling:"touch" }}>
+          <div style={{ minWidth:(laMobile?90:140)+tuanDates.length*(laMobile?80:120) }}>
+            <div style={{ display:"flex", borderBottom:"2px solid #e2e8f0",
+              position:"sticky", top:0, background:"#fff", zIndex:3, boxShadow:"0 1px 4px rgba(0,0,0,.05)" }}>
+              <div style={{ width:laMobile?90:140, minWidth:laMobile?90:140, padding:"12px", fontSize:10,
+                fontWeight:600, color:"#94a3b8", letterSpacing:1, textTransform:"uppercase",
+                borderRight:"1px solid #e2e8f0", display:"flex", alignItems:"center" }}>Phòng</div>
+              {tuanDates.map(d => {
+                const laHomNay = d===homNay, laChon = d===ngay;
+                const cnt = lichDats.filter(ld => { const r=ld.ngayRa||ld.ngay; return ld.ngay<=d&&r>=d; }).length;
+                return (
+                  <div key={d} onClick={() => { setNgay(d); setCheDoXem("ngay"); }}
+                    style={{ flex:1, minWidth:laMobile?70:100, padding:"10px 6px", textAlign:"center",
+                      background:laChon?"#1e293b":laHomNay?"#eff6ff":"#fff",
+                      cursor:"pointer", borderRight:"1px solid #e2e8f0", transition:"background .15s" }}>
+                    <div style={{ fontSize:9, opacity:laChon?.7:.5, letterSpacing:1, textTransform:"uppercase", fontWeight:600 }}>{thuTrong(d)}</div>
+                    <div style={{ fontSize:laMobile?14:16, fontWeight:800, marginTop:2,
+                      color:laChon?"#fff":laHomNay?"#2563eb":"#1e293b" }}>{d.slice(8)}</div>
+                    <div style={{ fontSize:10, opacity:.6, marginTop:2, fontWeight:500 }}>{cnt>0?`${cnt} lịch`:"—"}</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {phongs.map(phong => (
+              <div key={phong.id} style={{ display:"flex", borderBottom:"1px solid #e2e8f0", minHeight:90 }}>
+                <div style={{ width:laMobile?90:140, minWidth:laMobile?90:140, padding:"12px",
+                  borderRight:"1px solid #e2e8f0", display:"flex", alignItems:"center", background:"#f8fafc" }}>
+                  <div style={{ fontSize:laMobile?11:13, fontWeight:700, color:"#1e293b" }}>{phong.name}</div>
+                </div>
+                {tuanDates.map(d => {
+                  const lichNgay = lichDats
+                    .filter(ld => { const r=ld.ngayRa||ld.ngay; return ld.phongId===phong.id&&ld.ngay<=d&&r>=d; })
+                    .sort((a,b) => thoiGianToPhut(a.gioVao)-thoiGianToPhut(b.gioVao));
+                  return (
+                    <div key={d} onClick={() => moMoi(phong.id, 8*60, d)}
+                      style={{ flex:1, minWidth:laMobile?70:100, padding:5,
+                        borderRight:"1px solid #e2e8f0", background:d===ngay?"#eff6ff":"#fff",
+                        cursor:"pointer", transition:"background .1s" }}>
+                      {lichNgay.map(ld => {
+                        const seg = getSegment(ld, d);
+                        const mau = mauKhanCap(ld.ngay, ld.gioVao, ld.ngayRa||ld.ngay, ld.gioRa);
+                        return (
+                          <div key={ld.id}
+                            onClick={e => { e.stopPropagation(); moSua(ld); }}
+                            style={{
+                              display:"flex", alignItems:"center", gap:3,
+                              padding:"4px 6px",
+                              marginBottom: seg.continuesDown ? 0 : 4,
+                              borderRadius: seg.isOnly ? 6 : seg.isFirst ? "6px 6px 0 0" : seg.isLast ? "0 0 6px 6px" : 0,
+                              background:mau.bg, color:mau.text, fontSize:10, fontWeight:600,
+                              borderLeft:`2.5px solid ${mau.bar}`,
+                              borderRight:`1px solid ${mau.border}`,
+                              borderTop:    seg.continuesUp   ? "none" : `1px solid ${mau.border}`,
+                              borderBottom: seg.continuesDown ? "none" : `1px solid ${mau.border}`,
+                              cursor:"pointer", lineHeight:1.5, overflow:"hidden"
+                            }}>
+                            {/* Arrow up — always visible, flex item */}
+                            {seg.continuesUp && (
+                              <span style={{ flexShrink:0, fontSize:9, color:mau.bar }}>▲</span>
+                            )}
+                            {/* Time */}
+                            <span style={{ flexShrink:0, fontFamily:"'DM Mono',monospace", fontSize:10 }}>
+                              {seg.isFirst ? hienThiGio(ld.gioVao) : seg.isLast ? hienThiGio(ld.gioRa) : ""}
+                            </span>
+                            {/* Arrow down — always visible, flex item */}
+                            {seg.continuesDown && (
+                              <span style={{ flexShrink:0, fontSize:9, color:mau.bar }}>▼</span>
+                            )}
+                            <span style={{ opacity:.4, flexShrink:0 }}>·</span>
+                            {/* Name — only part that can be truncated */}
+                            <span style={{ overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap", minWidth:0 }}>
+                              {ld.tenKhach}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {lichNgay.length === 0 && (
+                        <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
+                          height:"100%", minHeight:50, fontSize:20, color:"#cbd5e1", pointerEvents:"none" }}>+</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+
+      // ── Modal đặt phòng ────────────────────────────────────────────────────────
+      const renderModalLich = () => {
+        if (!duLieuSua) return null;
+        return (
+          <div onClick={() => setModal(null)}
+            style={{ position:"fixed", inset:0, background:"rgba(15,23,42,.5)",
+              display:"flex", alignItems:laMobile?"flex-end":"center",
+              justifyContent:"center", zIndex:100, backdropFilter:"blur(4px)" }}>
+            <div onClick={e => e.stopPropagation()}
+              style={{ background:"#fff", borderRadius:laMobile?"16px 16px 0 0":14,
+                padding:laMobile?"0 0 32px":0, width:laMobile?"100%":480, maxWidth:"100%",
+                maxHeight:laMobile?"92vh":"90vh", overflowY:"auto",
+                boxShadow:laMobile?"0 -8px 40px rgba(0,0,0,.15)":"0 20px 60px rgba(0,0,0,.18), 0 0 0 1px rgba(0,0,0,.04)" }}>
+              <div style={{ padding:laMobile?"16px 20px 0":"20px 24px 0" }}>
+                {laMobile && <div style={{ width:36, height:4, borderRadius:99, background:"#e2e8f0", margin:"0 auto 16px" }} />}
+                <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
+                  paddingBottom:16, borderBottom:"1px solid #f1f5f9" }}>
+                  <h2 style={{ fontSize:16, fontWeight:700, color:"#0f172a", margin:0 }}>
+                    {duLieuSua.id ? "Chỉnh sửa lịch đặt" : "Thêm lịch đặt mới"}
+                  </h2>
+                  <button onClick={() => setModal(null)}
+                    style={{ background:"#f1f5f9", border:"none", cursor:"pointer", width:34, height:34,
+                      borderRadius:8, fontSize:16, color:"#64748b", display:"flex",
+                      alignItems:"center", justifyContent:"center" }}>✕</button>
+                </div>
+              </div>
+              <div style={{ padding:laMobile?"16px 20px 0":"20px 24px 24px" }}>
+                <NhanInput label="Phòng">
+                  <OChon giaTri={duLieuSua.phongId} onChange={v => setDuLieuSua({...duLieuSua, phongId:v})}>
+                    {phongs.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </OChon>
+                </NhanInput>
+                <div style={{ display:"flex", gap:12 }}>
+                  <NhanInput label="Ngày nhận phòng" nua>
+                    <OInput loai="date" giaTri={duLieuSua.ngay} onChange={v => setDuLieuSua({
+                      ...duLieuSua, ngay:v,
+                      ngayRa:(duLieuSua.ngayRa||duLieuSua.ngay)<v?v:(duLieuSua.ngayRa||duLieuSua.ngay)
+                    })} />
+                  </NhanInput>
+                  <NhanInput label="Ngày trả phòng" nua>
+                    <OInput loai="date" giaTri={duLieuSua.ngayRa||duLieuSua.ngay} min={duLieuSua.ngay}
+                      onChange={v => setDuLieuSua({...duLieuSua, ngayRa:v})} />
+                  </NhanInput>
+                </div>
+                <div style={{ display:"flex", gap:12 }}>
+                  <NhanInput label="Giờ nhận phòng" nua>
+                    <OInput loai="time" giaTri={duLieuSua.gioVao} onChange={v => setDuLieuSua({...duLieuSua, gioVao:v})} />
+                  </NhanInput>
+                  <NhanInput label="Giờ trả phòng" nua>
+                    <OInput loai="time" giaTri={duLieuSua.gioRa} onChange={v => setDuLieuSua({...duLieuSua, gioRa:v})} />
+                  </NhanInput>
+                </div>
+                <NhanInput label="Tên khách hàng *">
+                  <OInput placeholder="Nguyễn Văn A" giaTri={duLieuSua.tenKhach}
+                    onChange={v => setDuLieuSua({...duLieuSua, tenKhach:v})} />
+                </NhanInput>
+                <NhanInput label="Số điện thoại">
+                  <OInput placeholder="0901 234 567" giaTri={duLieuSua.soDienThoai}
+                    onChange={v => setDuLieuSua({...duLieuSua, soDienThoai:v})} />
+                </NhanInput>
+                <NhanInput label="Ghi chú">
+                  <textarea value={duLieuSua.ghiChu}
+                    onChange={e => setDuLieuSua({...duLieuSua, ghiChu:e.target.value})}
+                    placeholder="Ghi chú thêm về khách hàng hoặc yêu cầu đặc biệt..."
+                    style={{ width:"100%", padding:"10px 14px", border:"1.5px solid #e2e8f0",
+                      borderRadius:8, fontSize:14, fontFamily:"inherit", background:"#f8fafc",
+                      outline:"none", resize:"vertical", minHeight:80, color:"#1e293b", boxSizing:"border-box" }} />
+                </NhanInput>
+                {laMobile ? (
+                  <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:8 }}>
+                    <Nut loai="chinh" day onClick={luuLich}>Lưu lịch đặt</Nut>
+                    {duLieuSua.id && <Nut loai="nguy-hiem" day onClick={() => xoaLich(duLieuSua.id)}>Xóa lịch đặt</Nut>}
+                    <Nut loai="phu" day onClick={() => setModal(null)}>Hủy bỏ</Nut>
+                  </div>
+                ) : (
+                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+                    marginTop:8, paddingTop:16, borderTop:"1px solid #f1f5f9" }}>
+                    {duLieuSua.id
+                      ? <button onClick={() => xoaLich(duLieuSua.id)}
+                          style={{ padding:"9px 16px", borderRadius:8, border:"1.5px solid #fca5a5",
+                            background:"#fff1f1", color:"#ef4444", fontSize:13, fontWeight:600,
+                            cursor:"pointer", fontFamily:"inherit" }}>Xóa lịch đặt</button>
+                      : <span />}
+                    <div style={{ display:"flex", gap:8 }}>
+                      <Nut loai="phu" onClick={() => setModal(null)}>Hủy bỏ</Nut>
+                      <Nut loai="chinh" onClick={luuLich}>Lưu lịch đặt</Nut>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // ── Modal quản lý phòng ────────────────────────────────────────────────────
+      const renderModalPhong = () => (
+        <div onClick={() => setModalPhong(false)}
+          style={{ position:"fixed", inset:0, background:"rgba(15,23,42,.5)",
+            display:"flex", alignItems:laMobile?"flex-end":"center",
+            justifyContent:"center", zIndex:100, backdropFilter:"blur(4px)" }}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ background:"#fff", borderRadius:laMobile?"16px 16px 0 0":14,
+              width:laMobile?"100%":420, maxWidth:"100%",
+              boxShadow:laMobile?"0 -8px 40px rgba(0,0,0,.15)":"0 20px 60px rgba(0,0,0,.18)" }}>
+            <div style={{ padding:laMobile?"16px 20px":"20px 24px", borderBottom:"1px solid #f1f5f9" }}>
+              {laMobile && <div style={{ width:36, height:4, borderRadius:99, background:"#e2e8f0", margin:"0 auto 16px" }} />}
+              <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+                <div>
+                  <h2 style={{ fontSize:16, fontWeight:700, color:"#0f172a", margin:0 }}>Quản lý phòng</h2>
+                  <p style={{ margin:"3px 0 0", fontSize:12, color:"#94a3b8" }}>{phongs.length} phòng đang hoạt động</p>
+                </div>
+                <button onClick={() => setModalPhong(false)}
+                  style={{ background:"#f1f5f9", border:"none", cursor:"pointer", width:34, height:34,
+                    borderRadius:8, fontSize:16, color:"#64748b", display:"flex", alignItems:"center", justifyContent:"center" }}>✕</button>
+              </div>
+            </div>
+            <div style={{ padding:laMobile?"12px 20px":"16px 24px", maxHeight:280, overflowY:"auto" }}>
+              {phongs.map(p => {
+                const soLich = lichDats.filter(ld=>ld.phongId===p.id).length;
+                return (
+                  <div key={p.id} style={{ display:"flex", alignItems:"center", gap:10,
+                    padding:"12px 14px", borderRadius:10, border:"1px solid #e2e8f0", marginBottom:8, background:"#f8fafc" }}>
+                    <div style={{ width:8, height:8, borderRadius:"50%", background:"#22c55e", flexShrink:0 }} />
+                    <span style={{ flex:1, fontSize:14, fontWeight:600, color:"#1e293b" }}>{p.name}</span>
+                    <span style={{ fontSize:11, color:"#94a3b8", background:"#e2e8f0", padding:"2px 8px", borderRadius:99, fontWeight:600 }}>{soLich} lịch</span>
+                    <button onClick={() => xoaPhong(p.id)}
+                      style={{ padding:"6px 12px", borderRadius:7, border:"1px solid #fca5a5",
+                        background:"#fff1f1", color:"#ef4444", fontSize:12, fontWeight:600,
+                        cursor:"pointer", fontFamily:"inherit" }}>Xóa</button>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ padding:laMobile?"12px 20px":"16px 24px", borderTop:"1px solid #f1f5f9",
+              borderBottom:laMobile?"none":"1px solid #f1f5f9" }}>
+              <div style={{ fontSize:11, fontWeight:600, color:"#94a3b8", letterSpacing:.8,
+                textTransform:"uppercase", marginBottom:10 }}>Thêm phòng mới</div>
+              <div style={{ display:"flex", gap:8 }}>
+                <input style={{ flex:1, padding:"10px 14px", borderRadius:8, border:"1.5px solid #e2e8f0",
+                  fontSize:14, fontFamily:"inherit", background:"#f8fafc", outline:"none",
+                  color:"#1e293b", boxSizing:"border-box" }}
+                  placeholder="Ví dụ: Phòng 301, Studio A..."
+                  value={tenPhongMoi} onChange={e => setTenPhongMoi(e.target.value)}
+                  onKeyDown={e => e.key==="Enter"&&themPhong()} />
+                <button onClick={themPhong}
+                  style={{ padding:"10px 18px", borderRadius:8, border:"none", background:"#1e293b",
+                    color:"#fff", fontSize:14, fontWeight:600, cursor:"pointer", fontFamily:"inherit", whiteSpace:"nowrap" }}>Thêm</button>
+              </div>
+            </div>
+            {laMobile && (
+              <div style={{ padding:"12px 20px 32px" }}>
+                <Nut loai="phu" day onClick={() => setModalPhong(false)}>Đóng</Nut>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+
+      // ── Hộp thoại xác nhận ────────────────────────────────────────────────────
+      const renderXacNhan = () => {
+        if (!xacNhan) return null;
+        return (
+          <div onClick={() => setXacNhan(null)}
+            style={{ position:"fixed", inset:0, background:"rgba(15,23,42,.5)",
+              display:"flex", alignItems:laMobile?"flex-end":"center",
+              justifyContent:"center", zIndex:200, backdropFilter:"blur(4px)" }}>
+            <div onClick={e => e.stopPropagation()}
+              style={{ background:"#fff", borderRadius:laMobile?"16px 16px 0 0":12,
+                padding:laMobile?"20px 20px 36px":"28px", width:laMobile?"100%":380, maxWidth:"100%",
+                boxShadow:laMobile?"0 -8px 40px rgba(0,0,0,.15)":"0 20px 60px rgba(0,0,0,.18)" }}>
+              {laMobile && <div style={{ width:36, height:4, borderRadius:99, background:"#e2e8f0", margin:"0 auto 16px" }} />}
+              <div style={{ display:"flex", alignItems:"center", gap:12, marginBottom:12 }}>
+                <div style={{ width:36, height:36, borderRadius:10, background:"#fff1f1",
+                  display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2.5">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+                    <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                  </svg>
+                </div>
+                <h3 style={{ fontSize:15, fontWeight:700, color:"#0f172a", margin:0 }}>{xacNhan.tieuDe}</h3>
+              </div>
+              <p style={{ fontSize:14, color:"#475569", lineHeight:1.6, marginBottom:20, paddingLeft:48 }}>{xacNhan.noiDung}</p>
+              <div style={{ display:"flex", gap:8, flexDirection:laMobile?"column":"row", justifyContent:"flex-end" }}>
+                <Nut day={laMobile} onClick={() => setXacNhan(null)}>Hủy bỏ</Nut>
+                <Nut day={laMobile} loai="nguy-hiem" onClick={xacNhan.onXacNhan}>Xác nhận xóa</Nut>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // ── Giao diện chính ────────────────────────────────────────────────────────
+      return (
+        <div style={{ fontFamily:"'Inter',system-ui,sans-serif", background:"#f1f5f9",
+          height:"100dvh", display:"flex", flexDirection:"column", color:"#1e293b", overflow:"hidden" }}>
+          <style>{`
+            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap');
+          `}</style>
+
+          <header style={{ background:"#0f172a", height:laMobile?54:60,
+            padding:laMobile?"0 16px":"0 24px",
+            display:"flex", alignItems:"center", gap:12, flexShrink:0,
+            boxShadow:"0 1px 0 rgba(255,255,255,.06)" }}>
+            <div style={{ flex:1 }}>
+              <div style={{ fontSize:laMobile?14:15, fontWeight:700, color:"#f8fafc", letterSpacing:.2 }}>
+                Quản lý lịch đặt phòng
+              </div>
+              {!laMobile && (
+                <div style={{ fontSize:11, color:"#64748b", marginTop:1, fontWeight:500 }}>
+                  {thuTrongDay(ngay)}, {toDisplay(ngay)}
+                </div>
+              )}
+            </div>
+            {!laMobile && (
+              <div style={{ display:"flex", gap:12, alignItems:"center", marginRight:8 }}>
+                {[
+                  { color:"#3b82f6", label:"Còn nhiều giờ" },
+                  { color:"#eab308", label:"Còn 2–4 giờ" },
+                  { color:"#f97316", label:"Còn 1–2 giờ" },
+                  { color:"#ef4444", label:"Sắp hết / Quá giờ" },
+                ].map(item => (
+                  <div key={item.label} style={{ display:"flex", alignItems:"center", gap:5 }}>
+                    <div style={{ width:8, height:8, borderRadius:2, background:item.color }} />
+                    <span style={{ fontSize:10, color:"#64748b", fontWeight:500 }}>{item.label}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <button onClick={() => setModalPhong(true)}
+              style={{ padding:laMobile?"7px 12px":"7px 14px", borderRadius:7,
+                border:"1px solid rgba(255,255,255,.12)", background:"rgba(255,255,255,.06)",
+                color:"rgba(255,255,255,.8)", fontSize:12, fontWeight:600, cursor:"pointer", letterSpacing:.2 }}>
+              {laMobile?"Phòng":"Quản lý phòng"}
+            </button>
+            {!laMobile && (
+              <button onClick={() => moMoi(phongs[0]?.id, 8*60, ngay)}
+                style={{ padding:"7px 16px", borderRadius:7, border:"none",
+                  background:"#3b82f6", color:"#fff", fontSize:12, fontWeight:600, cursor:"pointer" }}>
+                Thêm lịch đặt
+              </button>
+            )}
+          </header>
+
+          <nav style={{ background:"#fff", borderBottom:"1px solid #e2e8f0",
+            height:laMobile?52:50, padding:laMobile?"0 12px":"0 20px",
+            display:"flex", alignItems:"center", gap:laMobile?8:10, flexShrink:0,
+            boxShadow:"0 1px 3px rgba(0,0,0,.03)" }}>
+            <div style={{ display:"flex", background:"#f1f5f9", borderRadius:8, padding:3, gap:2 }}>
+              {[["ngay","Ngày"],["tuan","Tuần"]].map(([v,l]) => (
+                <button key={v} onClick={() => setCheDoXem(v)}
+                  style={{ padding:laMobile?"5px 12px":"4px 14px", borderRadius:6, border:"none",
+                    background:cheDoXem===v?"#fff":"transparent",
+                    color:cheDoXem===v?"#0f172a":"#94a3b8",
+                    fontSize:12, fontWeight:600, cursor:"pointer",
+                    boxShadow:cheDoXem===v?"0 1px 3px rgba(0,0,0,.08)":"none", transition:"all .15s" }}>{l}</button>
+              ))}
+            </div>
+            {["‹","›"].map((ten,i) => (
+              <button key={ten} onClick={() => diChuyen(i===0?-1:1)}
+                style={{ width:laMobile?36:30, height:laMobile?36:30, border:"1px solid #e2e8f0",
+                  borderRadius:7, background:"#f8fafc", cursor:"pointer", fontSize:laMobile?18:16,
+                  color:"#64748b", display:"flex", alignItems:"center", justifyContent:"center" }}>{ten}</button>
+            ))}
+            <input type="date" value={ngay} onChange={e => setNgay(e.target.value)}
+              style={{ border:"1px solid #e2e8f0", borderRadius:7, padding:laMobile?"7px 8px":"5px 10px",
+                fontSize:laMobile?13:12, fontFamily:"inherit", color:"#1e293b",
+                background:"#f8fafc", outline:"none", cursor:"pointer",
+                flex:laMobile?1:undefined, fontWeight:500 }} />
+            {(!laMobile||ngay!==homNay) && (
+              <button onClick={() => setNgay(homNay)}
+                style={{ padding:laMobile?"7px 12px":"5px 12px", borderRadius:7, border:"1px solid #e2e8f0",
+                  background:ngay===homNay?"#eff6ff":"#f8fafc", fontSize:laMobile?12:11,
+                  color:ngay===homNay?"#2563eb":"#64748b",
+                  cursor:"pointer", fontWeight:600, fontFamily:"inherit", whiteSpace:"nowrap" }}>Hôm nay</button>
+            )}
+            {!laMobile && (
+              <span style={{ fontSize:12, color:"#94a3b8", marginLeft:4, fontWeight:500 }}>
+                {cheDoXem==="ngay"?`${thuTrong(ngay)}, ${toDisplay(ngay)}`:`${toDisplay(tuanDates[0])} – ${toDisplay(tuanDates[6])}`}
+              </span>
+            )}
+          </nav>
+
+          {cheDoXem==="ngay" ? renderXemNgay() : renderXemTuan()}
+
+          {laMobile && (
+            <button onClick={() => moMoi(phongs[0]?.id, 8*60, ngay)}
+              style={{ position:"fixed", bottom:24, right:20, zIndex:50,
+                width:56, height:56, borderRadius:"50%", border:"none",
+                background:"#3b82f6", color:"#fff", fontSize:26, fontWeight:400,
+                boxShadow:"0 4px 14px rgba(59,130,246,.5)",
+                display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer" }}>+</button>
+          )}
+
+          {modal==="lichdat" && renderModalLich()}
+          {modalPhong && renderModalPhong()}
+          {renderXacNhan()}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+
+  <script>
+    // ─── PWA Setup ───────────────────────────────────────────────────────────────
+    const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+      <rect width="512" height="512" rx="96" fill="#0f172a"/>
+      <rect x="100" y="130" width="312" height="44" rx="12" fill="#3b82f6"/>
+      <rect x="100" y="200" width="200" height="32" rx="8" fill="#334155"/>
+      <rect x="100" y="252" width="240" height="32" rx="8" fill="#334155"/>
+      <rect x="100" y="304" width="170" height="32" rx="8" fill="#334155"/>
+      <circle cx="370" cy="370" r="90" fill="#22c55e"/>
+      <polyline points="335,370 358,393 410,341" stroke="white" stroke-width="18"
+        stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </svg>`;
+
+    // Inject apple-touch-icon
+    const iconBlob = new Blob([iconSvg], { type:'image/svg+xml' });
+    const iconUrl  = URL.createObjectURL(iconBlob);
+    const appleLink = document.createElement('link');
+    appleLink.rel  = 'apple-touch-icon';
+    appleLink.href = iconUrl;
+    document.head.appendChild(appleLink);
+
+    // Inject manifest
+    const manifest = {
+      name: "Quản lý lịch đặt phòng",
+      short_name: "QL Phòng",
+      description: "Ứng dụng quản lý lịch đặt phòng khách sạn",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#f1f5f9",
+      theme_color: "#0f172a",
+      orientation: "any",
+      icons: [
+        { src: iconUrl, sizes: "192x192", type: "image/svg+xml", purpose: "any maskable" },
+        { src: iconUrl, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" },
+      ]
+    };
+    const mBlob = new Blob([JSON.stringify(manifest)], { type:'application/manifest+json' });
+    document.getElementById('pwa-manifest').href = URL.createObjectURL(mBlob);
+
+    // Service Worker (works when served over HTTP/HTTPS; silently skipped on file://)
+    if ('serviceWorker' in navigator) {
+      const swSrc = `
+        const CACHE = 'ql-phong-v1';
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+        self.addEventListener('fetch', e => {
+          e.respondWith(
+            caches.match(e.request).then(r => r || fetch(e.request).then(res => {
+              const clone = res.clone();
+              caches.open(CACHE).then(c => c.put(e.request, clone));
+              return res;
+            }).catch(() => caches.match(e.request)))
+          );
+        });
+      `;
+      try {
+        const swBlob = new Blob([swSrc], { type:'application/javascript' });
+        navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(() => {});
+      } catch(e) {}
+    }
+  </script>
+</body>
+</html>
